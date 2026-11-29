@@ -7,6 +7,7 @@ import seaborn as sb
 import os
 import re
 from datetime import date, datetime
+from pathlib import Path
 import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
@@ -349,6 +350,71 @@ def undisputed_reigns(df, title_changes, as_of):
         rows.append({'fighter_url': url, 'fighter': names[url], 'weight_class_cleaned': wc,
                      'start': start, 'end': end, 'end_reason': reason})
     return pd.DataFrame(rows).sort_values(['start', 'weight_class_cleaned']).reset_index(drop=True)
+
+def title_history(df, division, *, include_wec=False, as_of=None):
+    """Return (undisputed reigns with defense counts, chronological title bouts).
+
+    The default follows UFC belt history, including the UFC title acquisition
+    at WEC 53. Set include_wec=True for continuous WEC-to-UFC history in FW or
+    BW. The optional as_of date includes bouts through that day.
+    """
+    from fight_rounds import id_from_url
+    from ude_points_feature_engineering_pipeline import (
+        load_title_changes, update_champion_status, update_title_defenses,
+    )
+
+    archive_paths = {'FW': 'wec_featherweight', 'BW': 'wec_bantamweight'}
+    if division not in archive_paths:
+        raise ValueError('Title history supports FW and BW')
+
+    fields = ['event_date', 'event_name', 'fight_url', 'weight_class_cleaned', 'is_title_bout',
+              'fighter_1', 'fighter_url_fighter_1', 'fight_result_fighter_1',
+              'fighter_2', 'fighter_url_fighter_2', 'fight_result_fighter_2']
+    dates = pd.to_datetime(df['event_date'])
+    cutoff = dates.max() if as_of is None else pd.Timestamp(as_of)
+    archive_dir = Path(__file__).resolve().parent / 'historical' / archive_paths[division]
+    archive = pd.read_csv(archive_dir / 'title_bouts.csv', parse_dates=['event_date'])
+    crossover = archive[archive['ufc_title_acquisition'].eq(1)]
+    bouts = df.loc[df['weight_class_cleaned'].eq(division) & df['is_title_bout'].gt(0)
+                   & ~df['event_name'].str.startswith('WEC ', na=False), fields].copy()
+    historical = archive if include_wec else crossover
+    bouts['event_date'] = pd.to_datetime(bouts['event_date'])
+    bouts['ufc_title_acquisition'] = 0
+    if not historical.empty:
+        bouts = pd.concat([historical.assign(weight_class_cleaned=division, is_title_bout=2), bouts],
+                          ignore_index=True)
+    bouts = bouts[bouts['event_date'].le(cutoff)]
+    bouts = bouts.loc[~bouts['fight_url'].map(id_from_url).duplicated()]
+    bouts = bouts.sort_values(['event_date', 'fight_url']).reset_index(drop=True)
+
+    changes = load_title_changes()
+    changes = changes.loc[changes['weight_class_cleaned'].eq(division) & changes['date'].le(cutoff)]
+    promoted = changes['event'].eq('promoted')
+    # The existing dataset uses an off-cage promotion to represent the WEC 53
+    # result. The report has the bout itself, so its result supplies the transfer.
+    crossover_keys = pd.MultiIndex.from_frame(crossover[['event_date', 'fighter_url_fighter_1']])
+    represented = pd.MultiIndex.from_frame(changes[['date', 'fighter_url']]).isin(crossover_keys)
+    if include_wec:
+        # Aldo already holds the featherweight belt in the continuous view.
+        represented = changes['note'].str.startswith('WEC champion given') | represented
+    changes = changes.loc[~(promoted & represented)]
+
+    bouts = update_title_defenses(update_champion_status(bouts, changes))
+    if bouts.empty and not changes['event'].eq('promoted').any():
+        reigns = pd.DataFrame(columns=['fighter_url', 'fighter', 'weight_class_cleaned', 'start', 'end', 'end_reason'])
+    else:
+        reigns = undisputed_reigns(bouts, changes, cutoff)
+    defenses = {}
+    for side in ('1', '2'):
+        won = (bouts['is_title_bout'].eq(2) & bouts[f'is_champion_fighter_{side}'].eq(2)
+               & bouts[f'fight_result_fighter_{side}'].eq('W'))
+        bouts[f'successful_defense_fighter_{side}'] = won
+        for fighter, day in zip(bouts.loc[won, f'fighter_url_fighter_{side}'], bouts.loc[won, 'event_date']):
+            defenses.setdefault(fighter, []).append(day)
+    reigns['successful_defenses'] = [sum(r.start <= day <= r.end for day in defenses.get(r.fighter_url, ()))
+                                      for r in reigns.itertuples()]
+    return reigns, bouts
+
 
 # Function to filter title bouts
 def filter_title_bouts(df):

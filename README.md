@@ -34,6 +34,19 @@ Per fight, in order: a base win/loss value → title and multi-division bonuses 
 
 Full mechanics, current numbers, and known limitations are in [`canonical_project_state.md`](canonical_project_state.md).
 
+### Featherweight and bantamweight title history
+
+```python
+import pandas as pd
+from ude_points_utils import title_history
+
+fights = pd.read_csv('current_df.csv', low_memory=False)
+ufc_reigns, ufc_title_bouts = title_history(fights, 'FW')
+continuous_reigns, continuous_title_bouts = title_history(fights, 'BW', include_wec=True)
+```
+
+The first table reports successful defenses by undisputed reign. The second lists title bouts and marks which wins were successful defenses. Use `as_of='YYYY-MM-DD'` to include results through a historical cutoff. [WEC archive and sources](historical/README.md)
+
 ## Repo structure
 
 | File | Purpose |
