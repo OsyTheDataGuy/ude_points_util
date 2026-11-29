@@ -2,5 +2,9 @@
 /fight_rounds.py text eol=lf
 /test_fight_rounds.py text eol=lf
 /ude_scrape_new.py text eol=lf
+/ude_points_utils.py text eol=lf
+/test_title_history.py text eol=lf
+/historical/** text eol=lf
+/README.md text eol=lf
 /.github/workflows/refresh_dataset.yml text eol=lf
 /.github/workflows/test_rounds.yml text eol=lf
