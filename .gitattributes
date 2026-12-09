@@ -1,7 +1,11 @@
+/.gitattributes text eol=lf
 /fight_rounds.csv text eol=lf
 /fight_rounds.py text eol=lf
 /test_fight_rounds.py text eol=lf
 /ude_scrape_new.py text eol=lf
+/ufcstats_discovery.py text eol=lf
+/verify_ufc_card_coverage.py text eol=lf
+/test_ufc_card_coverage.py text eol=lf
 /ude_points_utils.py text eol=lf
 /test_title_history.py text eol=lf
 /historical/** text eol=lf
