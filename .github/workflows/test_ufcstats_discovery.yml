@@ -1,0 +1,100 @@
+name: Smoke test UFCStats discovery
+
+on:
+  pull_request:
+    paths:
+      - 'ufcstats_discovery.py'
+      - 'verify_ufc_card_coverage.py'
+      - 'test_ufc_card_coverage.py'
+      - 'ude_scrape_new.py'
+      - 'fighter_scrape_new.py'
+      - 'fight_rounds.py'
+      - 'run_refresh.py'
+      - 'requirements.txt'
+      - '.github/workflows/refresh_dataset.yml'
+      - '.github/workflows/test_ufcstats_discovery.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install the weekly runtime
+        run: |
+          pip install -r requirements.txt
+          playwright install --with-deps chromium
+
+      - name: Check coverage failure handling
+        run: python -m unittest test_ufc_card_coverage test_fight_rounds
+
+      - name: Discover live bouts and verify official card coverage
+        run: |
+          python ufcstats_discovery.py \
+            --dataset current_df.csv \
+            --output-dir "$RUNNER_TEMP/ufcstats-smoke"
+          python verify_ufc_card_coverage.py \
+            --dataset current_df.csv \
+            --discovery-dir "$RUNNER_TEMP/ufcstats-smoke"
+
+      - name: Exercise the fight, bio, scoring and round import in temporary files
+        run: |
+          scratch="$RUNNER_TEMP/ufcstats-smoke"
+          repo="$GITHUB_WORKSPACE"
+          cd "$scratch"
+          python "$repo/ude_scrape_new.py" \
+            --fight-details-csv ufc_fight_details.csv \
+            --current-dataset-csv "$repo/current_df.csv" \
+            --output latest_fights_df.csv \
+            --rounds-output latest_rounds.csv
+
+          dataset="$repo/current_df.csv"
+          if [ -s latest_fights_df.csv ]; then
+            python "$repo/fighter_scrape_new.py" \
+              --tott-csv ufc_fighter_tott.csv \
+              --existing-fighters-csv "$repo/fighters_df.csv" \
+              --latest-fights-csv latest_fights_df.csv \
+              --output fighters_df.csv
+            python "$repo/run_refresh.py" \
+              --current-dataset "$repo/current_df.csv" \
+              --fighters fighters_df.csv \
+              --latest-fights latest_fights_df.csv \
+              --latest-events ufc_event_details.csv \
+              --previous-production-file "$repo/current_df.csv" \
+              --output current_df.csv \
+              --numeric-tolerance 0.01
+            dataset="$scratch/current_df.csv"
+          fi
+
+          python "$repo/verify_ufc_card_coverage.py" \
+            --dataset "$dataset" \
+            --discovery-dir "$scratch" \
+            --require-imported
+          cp "$repo/fight_rounds.csv" fight_rounds.csv
+          python "$repo/fight_rounds.py" \
+            --dataset "$dataset" \
+            --live latest_rounds.csv \
+            --output fight_rounds.csv \
+            --report rounds-report.txt
+          python "$repo/verify_ufc_card_coverage.py" \
+            --dataset fight_rounds.csv \
+            --discovery-dir "$scratch" \
+            --require-imported
+
+      - name: Check the checkout stayed unchanged
+        if: always()
+        run: test -z "$(git status --porcelain)"

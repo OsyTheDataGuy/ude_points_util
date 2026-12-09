@@ -11,4 +11,5 @@
 /historical/** text eol=lf
 /README.md text eol=lf
 /.github/workflows/refresh_dataset.yml text eol=lf
+/.github/workflows/test_ufcstats_discovery.yml text eol=lf
 /.github/workflows/test_rounds.yml text eol=lf
