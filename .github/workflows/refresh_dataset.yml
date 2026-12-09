@@ -61,26 +61,14 @@ jobs:
           pip install -r requirements.txt
           playwright install --with-deps chromium
 
-      - name: Fetch latest greco1899 source files
+      - name: Discover completed UFCStats bouts and check official card coverage
         run: |
-          mkdir -p "base datasets from greco github"
-          curl -sL -o "base datasets from greco github/ufc_fighter_tott.csv" \
-            https://raw.githubusercontent.com/Greco1899/scrape_ufc_stats/main/ufc_fighter_tott.csv
-          curl -sL -o "base datasets from greco github/ufc_fight_details.csv" \
-            https://raw.githubusercontent.com/Greco1899/scrape_ufc_stats/main/ufc_fight_details.csv
-          curl -sL -o "latest_events_df.csv" \
-            https://raw.githubusercontent.com/Greco1899/scrape_ufc_stats/main/ufc_event_details.csv
-          # Fail fast and loudly if greco1899 renamed/moved a file, rather
-          # than silently proceeding on an empty/HTML-error file.
-          for f in "base datasets from greco github/ufc_fighter_tott.csv" \
-                   "base datasets from greco github/ufc_fight_details.csv" \
-                   "latest_events_df.csv"; do
-            lines=$(wc -l < "$f")
-            if [ "$lines" -lt 100 ]; then
-              echo "::error::$f looks too small ($lines lines) -- source may have changed or fetch failed."
-              exit 1
-            fi
-          done
+          python ufcstats_discovery.py \
+            --dataset current_df.csv \
+            --output-dir backups/ufcstats-discovery
+          python verify_ufc_card_coverage.py \
+            --dataset current_df.csv \
+            --discovery-dir backups/ufcstats-discovery
 
       # Fight scrape runs FIRST: fighter_scrape_new.py's "active fighter"
       # trigger (re-scrape someone whose weight may have changed) needs to
@@ -89,7 +77,7 @@ jobs:
         id: scrape
         run: |
           python ude_scrape_new.py \
-            --fight-details-csv "base datasets from greco github/ufc_fight_details.csv" \
+            --fight-details-csv backups/ufcstats-discovery/ufc_fight_details.csv \
             --current-dataset-csv current_df.csv \
             --output latest_fights_df.csv \
             --rounds-output latest_rounds.csv
@@ -108,7 +96,7 @@ jobs:
         if: steps.scrape.outputs.new_fights == 'true'
         run: |
           python fighter_scrape_new.py \
-            --tott-csv "base datasets from greco github/ufc_fighter_tott.csv" \
+            --tott-csv backups/ufcstats-discovery/ufc_fighter_tott.csv \
             --existing-fighters-csv fighters_df.csv \
             --latest-fights-csv latest_fights_df.csv \
             --output fighters_df.csv
@@ -158,7 +146,7 @@ jobs:
             --current-dataset current_df.csv \
             --fighters fighters_df.csv \
             --latest-fights latest_fights_df.csv \
-            --latest-events latest_events_df.csv \
+            --latest-events backups/ufcstats-discovery/ufc_event_details.csv \
             --previous-production-file current_df.csv \
             --output current_df.csv \
             --numeric-tolerance 0.01 \
@@ -182,6 +170,13 @@ jobs:
           # failure stops the workflow here, before the PR step ever runs,
           # so current_df.csv on disk is left untouched on the runner and
           # nothing gets committed.
+
+      - name: Verify all discovered bouts were imported
+        run: |
+          python verify_ufc_card_coverage.py \
+            --dataset current_df.csv \
+            --discovery-dir backups/ufcstats-discovery \
+            --require-imported
 
       # Who is under UFC contract today (UFCStats has no roster status). Runs every
       # week, after the pipeline so this week's debuts match; rewrites
@@ -209,16 +204,8 @@ jobs:
       - name: Validate and update raw fight rounds
         id: rounds
         run: |
-          archive_args=()
-          if curl --fail --silent --show-error --location --retry 2 \
-              https://raw.githubusercontent.com/Greco1899/scrape_ufc_stats/main/ufc_fight_stats.csv \
-              --output archive_rounds.csv; then
-            archive_args=(--archive archive_rounds.csv --details "base datasets from greco github/ufc_fight_details.csv")
-          else
-            echo "::warning::Round archive unavailable. Historical gaps will be retried next refresh."
-          fi
           python fight_rounds.py --dataset current_df.csv --live latest_rounds.csv \
-            --output fight_rounds.csv --report rounds_report.txt --retry-limit 8 "${archive_args[@]}"
+            --output fight_rounds.csv --report rounds_report.txt --retry-limit 8
           cat rounds_report.txt >> refresh_summary.txt
           if ! git diff --quiet -- fight_rounds.csv; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
