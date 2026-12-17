@@ -6,7 +6,7 @@ import pytest
 from ude_contender_utils import (
     ContenderPolicy, current_division_win_run, assess_contender_qualification,
     prioritize_title_contenders, fight_down_pool_decision, attribute_catchweight_divisions,
-    NO_DIVISION,
+    current_ufc_win_run, division_win_run, win_run_finish_counts, NO_DIVISION,
 )
 
 # current_df.csv sits in the repo root; look upward so the tests also run from a subfolder.
@@ -121,7 +121,9 @@ def test_policy_configuration_and_public_reexport():
 
 
 def test_catchweight_resolved_and_ambiguous(fights):
-    a = attribute_catchweight_divisions(fights).set_index('fight_url')
+    # These expected attributions describe the 7 November 2026 snapshot.
+    snapshot = fights[pd.to_datetime(fights.event_date).le(pd.Timestamp('2026-11-07'))]
+    a = attribute_catchweight_divisions(snapshot).set_index('fight_url')
     url = 'http://ufcstats.com/fight-details/'
     # Ortega vs. Sterling, 2025-08-23: both fighters' neighbouring fights are featherweight.
     assert a.loc[url + '58080e8989927500', 'status'] == 'resolved'
@@ -163,3 +165,56 @@ def test_run_matches_pipeline_streak_for_single_division_careers(fights):
         assert len(run) == max(after, 0), (fid, len(run), after)
         checked += 1
     assert checked > 1000
+
+
+@pytest.fixture
+def reporting_history():
+    fields = ['date', 'division', 'result', 'fight_url', 'entering_streak', 'method']
+    return pd.DataFrame([
+        ('2026-01-01', 'FW', 'W', 'a', 0, "TKO - Doctor's Stoppage"),
+        ('2026-02-01', 'FW', 'NC', 'b', 1, 'Overturned'),
+        ('2026-03-01', 'LW', 'L', 'c', 1, 'Submission'),
+        ('2026-04-01', 'FW', 'W', 'd', -1, 'Submission'),
+        ('2026-05-01', 'LW', 'W', 'e', 1, 'KO/TKO'),
+        ('2026-06-01', 'FW', 'W', 'f', 2, 'DQ'),
+        ('2026-06-01', 'FW', 'NC', 'g', 3, 'Overturned'),
+        ('2026-07-01', 'FW', 'D', 'h', 3, 'Decision - Majority'),
+    ], columns=fields).iloc[::-1]
+
+
+def test_reporting_overall_uses_entering_streak_and_latest_result(reporting_history):
+    history = reporting_history
+    original = history.copy(deep=True)
+    wins = current_ufc_win_run(history, '2026-06-01')
+    assert wins.fight_url.tolist() == ['d', 'e', 'f']
+    assert win_run_finish_counts(wins) == dict(wins=3, ko_tko=1, submissions=1)
+    assert current_ufc_win_run(history, '2026-03-01').empty
+    assert current_ufc_win_run(history, '2026-04-01').fight_url.tolist() == ['d']
+    assert current_ufc_win_run(history, '2026-07-01').empty
+    assert current_ufc_win_run(history, '2025-12-31').empty
+    pd.testing.assert_frame_equal(history, original)
+
+
+def test_reporting_overall_rejects_inconsistent_streak(reporting_history):
+    reporting_history.loc[reporting_history.fight_url.eq('g'), 'entering_streak'] = 4
+    with pytest.raises(ValueError, match='disagrees'):
+        current_ufc_win_run(reporting_history, '2026-06-01')
+
+
+def test_reporting_division_ignores_other_divisions(reporting_history):
+    history = reporting_history
+    wins = division_win_run(history, 'FW', '2026-06-01')
+    assert wins.fight_url.tolist() == ['a', 'd', 'f']
+    assert win_run_finish_counts(wins) == dict(wins=3, ko_tko=1, submissions=1)
+    assert win_run_finish_counts(history) == dict(wins=4, ko_tko=2, submissions=1)
+    assert division_win_run(history, 'FW', '2026-07-01').empty
+    assert division_win_run(history, 'HW', '2026-07-01').empty
+    assert current_division_win_run(history, 'FW', '2026-06-01').fight_url.tolist() == ['f']
+
+
+def test_reporting_division_loss_breaks_the_run(reporting_history):
+    history = reporting_history
+    history.loc[history.fight_url.eq('c'), 'division'] = 'FW'
+    wins = division_win_run(history, 'FW', '2026-06-01')
+    assert wins.fight_url.tolist() == ['d', 'f']
+    assert wins.attrs['stopped_by']['fight_url'] == 'c'
