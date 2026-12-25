@@ -1,6 +1,6 @@
 # Contender qualification and matchmaking
 
-The public API is re-exported by `ude_points_utils`. Its implementation lives in
+The contender policy API is re-exported by `ude_points_utils`. Its implementation lives in
 `ude_contender_utils` so the policy can be used without importing plotting code.
 No network access, source-specific ranking acquisition or private data is bundled.
 
@@ -67,3 +67,26 @@ retained alongside the report, separately from the fight-data cutoff.
 Run `python -m pytest test_contender_policy.py -q`. Rank evidence in the tests is
 synthetic; the catchweight and streak cross-checks read the public `current_df.csv`.
 Private historical ranking exports must not be committed.
+
+## Reporting win streaks
+
+Import these helpers from `ude_contender_utils`. Supply one fighter's complete
+UFC ledger with `date`, `division`, `result`, `fight_url`, `entering_streak` and
+`method`. Map `entering_streak` from the correct fighter side's `W/L_streak`
+column and use raw `method` from the fight table. Run helpers return only
+winning rows in chronological order through the supplied inclusive cutoff.
+The pipeline orders bouts on the same date by fight URL.
+
+- `current_ufc_win_run(history, as_of)` uses all divisions. It applies the latest
+  result to the signed streak entering that bout and checks the count against
+  the ledger. A win advances a positive streak or starts one, a loss or draw
+  leaves zero current wins, and a no contest preserves the entering streak.
+- `division_win_run(history, division, as_of)` uses bouts labeled with the chosen
+  division. A loss or draw there ends the run and a no contest preserves it.
+  Bouts in other divisions are skipped. Use the recorded division for official
+  division reporting. The strict `current_division_win_run` above also ends a
+  run when the fighter takes a bout outside the selected division.
+- `win_run_finish_counts(wins)` returns `wins`, `ko_tko` and `submissions`. The
+  KO/TKO count includes `KO/TKO` and `TKO - Doctor's Stoppage`. The submission
+  count uses `Submission`. Disqualification wins count toward `wins`, while
+  decisions and disqualifications contribute zero finishes.
