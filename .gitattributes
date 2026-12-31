@@ -13,3 +13,5 @@
 /.github/workflows/refresh_dataset.yml text eol=lf
 /.github/workflows/test_ufcstats_discovery.yml text eol=lf
 /.github/workflows/test_rounds.yml text eol=lf
+/test_ude_points.py text eol=lf
+/tests/fixtures/roster_1382823554.csv text eol=lf

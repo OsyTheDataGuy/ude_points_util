@@ -322,9 +322,15 @@ def undisputed_reigns(df, title_changes, as_of):
     title bout in that division, a stripped/vacated event, an undisputed title bout in
     that division without him (update_champion_status's succession rule), or as_of
     (end_reason 'holding'). Uses the same rules as update_champion_status, so a fight
-    inside a reign is entered with is_champion == 2.
+    inside a reign is entered with is_champion == 2. Only bouts and off-cage
+    events through as_of (inclusive) contribute to the history.
     """
+    cutoff = pd.Timestamp(as_of)
+    if pd.isna(cutoff):
+        raise ValueError('A valid reign cutoff is required')
     t = df[df['is_title_bout'] == 2]
+    t = t.loc[pd.to_datetime(t['event_date']).le(cutoff)]
+    title_changes = title_changes.loc[title_changes['date'].le(cutoff)]
     sides = []
     for s, o in (('1', '2'), ('2', '1')):
         sides.append(pd.DataFrame({'date': pd.to_datetime(t['event_date']), 'wc': t['weight_class_cleaned'],
@@ -340,7 +346,7 @@ def undisputed_reigns(df, title_changes, as_of):
     rows = []
     for url, wc, start in starts:
         later = S[(S['wc'] == wc) & (S['date'] > start)]
-        ends = [(pd.Timestamp(as_of), 'holding')]
+        ends = [(cutoff, 'holding')]
         ends += [(d, 'lost') for d in later[(later['url'] == url) & (later['res'] == 'L')]['date']]
         ends += [(e.date, e.event) for e in off[(off['fighter_url'] == url) & (off['weight_class_cleaned'] == wc)
                                                  & (off['date'] > start)].itertuples()]
@@ -349,7 +355,8 @@ def undisputed_reigns(df, title_changes, as_of):
         end, reason = min(ends, key=lambda x: x[0])
         rows.append({'fighter_url': url, 'fighter': names[url], 'weight_class_cleaned': wc,
                      'start': start, 'end': end, 'end_reason': reason})
-    return pd.DataFrame(rows).sort_values(['start', 'weight_class_cleaned']).reset_index(drop=True)
+    columns = ['fighter_url', 'fighter', 'weight_class_cleaned', 'start', 'end', 'end_reason']
+    return pd.DataFrame(rows, columns=columns).sort_values(['start', 'weight_class_cleaned']).reset_index(drop=True)
 
 def title_history(df, division, *, include_wec=False, as_of=None):
     """Return (undisputed reigns with defense counts, chronological title bouts).
