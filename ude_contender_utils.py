@@ -72,6 +72,27 @@ def attribute_catchweight_divisions(fights):
     return pd.DataFrame(rows, columns=['fight_url', 'division', 'status', 'neighbour_divisions'])
 
 
+def _completed_history(history, as_of):
+    required = {'date', 'division', 'result', 'fight_url'}
+    if not required <= set(history):
+        raise ValueError(f'Missing run columns: {sorted(required - set(history))}')
+    h = history.copy()
+    cutoff = pd.Timestamp(as_of)
+    if pd.isna(cutoff):
+        raise ValueError('An explicit valid fight-data cutoff is required')
+    if not h.index.is_unique:
+        raise ValueError('Run history requires unique row indexes')
+    h['date'] = pd.to_datetime(h.date, errors='raise')
+    if h.date.isna().any() or h.fight_url.isna().any() or h.fight_url.duplicated().any():
+        raise ValueError('Run history requires dated, uniquely identified bouts')
+    if 'fighter_id' in h and h.fighter_id.nunique() > 1:
+        raise ValueError('Run history must contain exactly one fighter')
+    h = h[h.date <= cutoff].sort_values(['date', 'fight_url'])
+    if not h.result.isin(['W', 'L', 'D', 'NC']).all():
+        raise ValueError('Unknown result in completed fight history')
+    return h
+
+
 def current_division_win_run(history, division, as_of):
     """Return winning rows in the current strict division run, chronologically.
 
@@ -92,23 +113,7 @@ def current_division_win_run(history, division, as_of):
     which stays the central streak logic; test_contender_policy.py checks that the
     two agree for single-division careers.
     """
-    required = {'date', 'division', 'result', 'fight_url'}
-    if not required <= set(history):
-        raise ValueError(f'Missing run columns: {sorted(required - set(history))}')
-    h = history.copy()
-    cutoff = pd.Timestamp(as_of)
-    if pd.isna(cutoff):
-        raise ValueError('An explicit valid fight-data cutoff is required')
-    if not h.index.is_unique:
-        raise ValueError('Run history requires unique row indexes')
-    h['date'] = pd.to_datetime(h.date, errors='raise')
-    if h.date.isna().any() or h.fight_url.isna().any() or h.fight_url.duplicated().any():
-        raise ValueError('Run history requires dated, uniquely identified bouts')
-    if 'fighter_id' in h and h.fighter_id.nunique() > 1:
-        raise ValueError('Run history must contain exactly one fighter')
-    h = h[h.date <= cutoff].sort_values(['date', 'fight_url'])
-    if not h.result.isin(['W', 'L', 'D', 'NC']).all():
-        raise ValueError('Unknown result in completed fight history')
+    h = _completed_history(history, as_of)
     indexes, stopped_by = [], None
     for ix, b in h.iloc[::-1].iterrows():
         if b.division != division or b.result not in ['W', 'NC']:
@@ -119,6 +124,60 @@ def current_division_win_run(history, division, as_of):
     run = h.loc[indexes[::-1]].copy()
     run.attrs['stopped_by'] = stopped_by
     return run
+
+
+def current_ufc_win_run(history, as_of):
+    """Return the overall current UFC run's winning rows in chronological order.
+
+    Supply a complete single-fighter ledger as for current_division_win_run,
+    with entering_streak from the fighter side's W/L_streak field. Use the
+    latest completed bout's entering value and result to get the current
+    count, then verify it against the ledger's trailing win rows. Same-date
+    bouts follow the pipeline's fight_url order.
+    """
+    if 'entering_streak' not in history:
+        raise ValueError('Missing run columns: [\'entering_streak\']')
+    h = _completed_history(history, as_of)
+    if h.empty or h.result.iloc[-1] in ('L', 'D'):
+        return h.iloc[:0].copy()
+
+    latest = h.iloc[-1]
+    entering = pd.to_numeric(latest.entering_streak, errors='coerce')
+    if pd.isna(entering) or not float(entering).is_integer():
+        raise ValueError('Latest entering streak must be a signed integer')
+    count = max(int(entering), 0) + int(latest.result == 'W')
+
+    interruptions = h.result.isin(('L', 'D'))
+    run = h.loc[interruptions.cumsum().eq(interruptions.sum())]
+    wins = run.loc[run.result.eq('W')].copy()
+    if len(wins) != count:
+        raise ValueError('Latest entering streak disagrees with the trailing UFC win run')
+    return wins
+
+
+def division_win_run(history, division, as_of):
+    """Return winning rows in the selected division's current run.
+
+    Supply the same ledger as for current_division_win_run. Only rows whose
+    division matches the requested division affect the run. An in-division
+    L/D ends it and an in-division NC preserves it. The caller supplies any
+    catchweight attribution via the division column.
+    """
+    if 'division' not in history:
+        raise ValueError('Missing run columns: [\'division\']')
+    return current_division_win_run(history.loc[history.division.eq(division)], division, as_of)
+
+
+def win_run_finish_counts(wins):
+    """Count wins, KO/TKO wins (including doctor stoppages), and submissions.
+
+    Use the raw method and result columns from either reporting run. A DQ
+    win contributes to wins; only KO/TKO and Submission contribute finishes.
+    """
+    methods = wins.loc[wins.result.eq('W'), 'method']
+    return dict(wins=len(methods),
+                ko_tko=int(methods.isin(('KO/TKO', "TKO - Doctor's Stoppage")).sum()),
+                submissions=int(methods.eq('Submission').sum()))
 
 
 def assess_contender_qualification(current_run_wins, as_of,
