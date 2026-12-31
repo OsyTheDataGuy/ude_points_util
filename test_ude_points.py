@@ -43,6 +43,8 @@ why. When it isn't, the failing test has found a regression.
 Every example names its fighter_url / fight_url id so the record can be pulled
 and checked by hand.
 """
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
@@ -234,7 +236,9 @@ def test_reigns_agree_with_champion_flags(df):
     # undisputed_reigns: every undisputed title-bout side is entered flagged 2
     # exactly when it falls inside one of that fighter's reigns in that division.
     from ude_points_feature_engineering_pipeline import load_title_changes
-    R = u.undisputed_reigns(df, load_title_changes(), '2026-10-30')
+    cutoff = pd.to_datetime(df['event_date']).max()
+    R = u.undisputed_reigns(df, load_title_changes(), cutoff)
+    assert (R['start'] <= R['end']).all()
     t = df[df['is_title_bout'] == 2]
     bad = []
     for s in ('1', '2'):
@@ -245,6 +249,29 @@ def test_reigns_agree_with_champion_flags(df):
             if inside != (getattr(r, f'is_champion_fighter_{s}') == 2):
                 bad.append(r.fight_url)
     assert not bad, bad
+
+
+def test_reign_cutoff_includes_same_day_and_excludes_later_starts():
+    bouts = pd.DataFrame([
+        dict(event_date=day, fight_url=winner, weight_class_cleaned='FW', is_title_bout=2,
+             fighter_1=winner, fighter_url_fighter_1=winner, is_champion_fighter_1=0,
+             fight_result_fighter_1='W', fighter_2='B', fighter_url_fighter_2='B',
+             is_champion_fighter_2=0, fight_result_fighter_2='L')
+        for day, winner in [('2020-01-01', 'A'), ('2020-02-01', 'C')]
+    ])
+    changes = pd.DataFrame([
+        dict(date=pd.Timestamp(day), event='promoted', weight_class_cleaned=wc,
+             fighter=name, fighter_url=name)
+        for day, wc, name in [('2020-01-01', 'BW', 'D'), ('2020-02-01', 'LW', 'E')]
+    ])
+    cutoff = pd.Timestamp('2020-01-01')
+    reigns = u.undisputed_reigns(bouts, changes, cutoff)
+    assert sorted(reigns.fighter.tolist()) == ['A', 'D']
+    assert reigns.start.eq(cutoff).all() and reigns.end.eq(cutoff).all()
+    earlier = u.undisputed_reigns(bouts, changes, '2019-12-31')
+    assert earlier.empty and earlier.columns.equals(reigns.columns)
+    with pytest.raises(ValueError, match='cutoff'):
+        u.undisputed_reigns(bouts, changes, pd.NaT)
 
 
 @pytest.mark.parametrize('fighter_id, wc, start, days', [
@@ -310,11 +337,14 @@ def test_roster_status_from_wikipedia(df):
     # was released on 2026-10-14 despite 7-0 in the UFC, so he is off the roster though
     # the 730-day rule still calls him active; Erik Perez (af62f99eb7606308) is not listed
     # at all; Sean O'Malley (b50a426a33da0012) and Song Yadong (efb96bf3e9ada36f) are current.
-    roster = u.load_roster()
+    # Three rows from ea90487. Recent releases disappear from the live roster.
+    roster = u.load_roster(Path(__file__).parent / 'tests' / 'fixtures' / 'roster_1382823554.csv')
     basharat = roster[roster['fighter_url'].str.endswith('a09ed60aa67a3f67')].iloc[0]
     assert (basharat['status'], basharat['status_date'], basharat['reason']) == \
         ('released', '2026-10-14', 'Contract not renewed')
-    status = u.create_fighter_status_dataset(df, as_of=pd.Timestamp('2026-10-30'), roster=roster)
+    cutoff = pd.Timestamp('2026-10-30')
+    history = df.loc[pd.to_datetime(df['event_date']).le(cutoff)]
+    status = u.create_fighter_status_dataset(history, as_of=cutoff, roster=roster)
     flags = status.set_index(status['fighter_url'].str[-16:])[['active', 'on_roster']]
     assert flags.loc['a09ed60aa67a3f67'].tolist() == [1, 0]
     assert flags.loc['af62f99eb7606308', 'on_roster'] == 0
